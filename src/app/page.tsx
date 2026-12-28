@@ -6,12 +6,12 @@ import { AuthScreen } from '@/components/auth/AuthScreen';
 import { ActiveViewTab, Navbar } from '@/components/layout/Navbar';
 import { UnifiedCalculatorView } from '@/components/calculator/UnifiedCalculatorView';
 import { JobsDirectoryView } from '@/components/jobs/JobsDirectoryView';
-import { UnifiedCalculationInput } from '@/types';
+import { JobCalculationRecord } from '@/types';
 
 export default function HomePage() {
   const { currentUser, isLoadingSession } = useAppStore();
   const [activeTab, setActiveTab] = useState<ActiveViewTab>('calculator');
-  const [draftInput, setDraftInput] = useState<UnifiedCalculationInput | null>(null);
+  const [editingJob, setEditingJob] = useState<JobCalculationRecord | null>(null);
 
   // Ensure workers can never remain on shared_hub if role changes
   useEffect(() => {
@@ -32,8 +32,8 @@ export default function HomePage() {
     return <AuthScreen />;
   }
 
-  const handleOpenInCalculator = (input: UnifiedCalculationInput) => {
-    setDraftInput(input);
+  const handleOpenInCalculator = (job: JobCalculationRecord) => {
+    setEditingJob(job);
     setActiveTab('calculator');
   };
 
@@ -45,8 +45,10 @@ export default function HomePage() {
         <div className="max-w-7xl mx-auto">
           {activeTab === 'calculator' && (
             <UnifiedCalculatorView
-              initialDraft={draftInput}
-              onClearDraft={() => setDraftInput(null)}
+              editingJobId={editingJob?.id || null}
+              initialDraft={editingJob?.input || null}
+              initialResult={editingJob?.result || null}
+              onClearDraft={() => setEditingJob(null)}
               onGoToMyJobs={() => setActiveTab('my_jobs')}
               onGoToSharedHub={() => setActiveTab('shared_hub')}
             />

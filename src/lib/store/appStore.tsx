@@ -43,6 +43,7 @@ interface AppContextType {
   toggleEmployeeStatus: (employeeId: string) => void;
 
   saveJobCalculation: (input: UnifiedCalculationInput, result: UnifiedCalculationResult) => Promise<JobCalculationRecord>;
+  updateJobCalculation: (jobId: string, input: UnifiedCalculationInput, result: UnifiedCalculationResult) => Promise<JobCalculationRecord>;
   deleteJobCalculation: (jobId: string) => Promise<void>;
   refreshFromCloud: () => Promise<void>;
 
@@ -133,6 +134,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         supabase.from('app_job_calculations').select('*').order('created_at', { ascending: false }),
         supabase.from('calculator_settings').select('*').eq('id', 'default').maybeSingle()
       ]);
+
+      if (empRes.error) {
+        console.error('[GYPSUM PRO] Supabase employees fetch error:', {
+          code: empRes.error.code,
+          message: empRes.error.message,
+          details: empRes.error.details,
+          hint: empRes.error.hint
+        });
+      }
+      if (jobsRes.error) {
+        console.error('[GYPSUM PRO] Supabase jobs fetch error:', {
+          code: jobsRes.error.code,
+          message: jobsRes.error.message,
+          details: jobsRes.error.details,
+          hint: jobsRes.error.hint
+        });
+      }
+      if (settingsRes.error) {
+        console.error('[GYPSUM PRO] Supabase settings fetch error:', {
+          code: settingsRes.error.code,
+          message: settingsRes.error.message,
+          details: settingsRes.error.details,
+          hint: settingsRes.error.hint
+        });
+      }
 
       if (empRes.data) {
         if (empRes.data.length === 0) {
@@ -387,7 +413,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (currentUser.role === 'admin' || currentUser.role === 'father') {
       return jobs;
     }
-    return jobs.filter((j) => j.workerId === currentUser.id);
+    const myPhone = normalizePhone(currentUser.phone);
+    return jobs.filter((j) => j.workerId === currentUser.id || (myPhone && normalizePhone(j.workerPhone) === myPhone));
   }, [currentUser, jobs]);
 
   const loginByPhone = (phone: string, pin?: string) => {
@@ -458,10 +485,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             role: newEmployee.role,
             is_active: true
           },
-          { onConflict: 'id' }
+          { onConflict: 'phone' }
         )
         .then(({ error }) => {
-          if (error) console.error('Supabase employee upsert error:', error);
+          if (error) {
+            console.error('[GYPSUM PRO] Supabase employee upsert error:', {
+              code: error.code,
+              message: error.message,
+              details: error.details,
+              hint: error.hint,
+              phone: newEmployee.phone
+            });
+          }
         });
     }
 
@@ -514,43 +549,117 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const now = new Date().toISOString();
+    let resolvedWorkerId = currentUser.id;
+    let resolvedWorkerName = currentUser.fullName;
+    const resolvedWorkerPhone = normalizePhone(currentUser.phone);
+
+    if (isSupabaseLive && supabase) {
+      // 1. Resolve canonical employee row by id first, then by unique phone (avoids 23505 / 23503 FK mismatch)
+      let canonicalEmp: { id: string; full_name: string; phone: string } | null = null;
+
+      const byIdRes = await supabase
+        .from('app_employees')
+        .select('id, full_name, phone')
+        .eq('id', currentUser.id)
+        .maybeSingle();
+
+      if (byIdRes.error) {
+        console.error('[GYPSUM PRO] Employee lookup by id failed:', {
+          code: byIdRes.error.code,
+          message: byIdRes.error.message,
+          details: byIdRes.error.details,
+          hint: byIdRes.error.hint,
+          workerId: currentUser.id
+        });
+      } else if (byIdRes.data) {
+        canonicalEmp = byIdRes.data as { id: string; full_name: string; phone: string };
+      }
+
+      if (!canonicalEmp && resolvedWorkerPhone) {
+        const byPhoneRes = await supabase
+          .from('app_employees')
+          .select('id, full_name, phone')
+          .eq('phone', resolvedWorkerPhone)
+          .maybeSingle();
+
+        if (byPhoneRes.error) {
+          console.error('[GYPSUM PRO] Employee lookup by phone failed:', {
+            code: byPhoneRes.error.code,
+            message: byPhoneRes.error.message,
+            details: byPhoneRes.error.details,
+            hint: byPhoneRes.error.hint,
+            phone: resolvedWorkerPhone
+          });
+        } else if (byPhoneRes.data) {
+          canonicalEmp = byPhoneRes.data as { id: string; full_name: string; phone: string };
+        }
+      }
+
+      if (canonicalEmp) {
+        resolvedWorkerId = canonicalEmp.id;
+        resolvedWorkerName = canonicalEmp.full_name;
+        if (canonicalEmp.id !== currentUser.id) {
+          setCurrentUser((prev) =>
+            prev ? { ...prev, id: canonicalEmp!.id, fullName: canonicalEmp!.full_name } : prev
+          );
+        }
+      } else {
+        const { error: empInsertError } = await supabase.from('app_employees').insert({
+          id: currentUser.id,
+          full_name: currentUser.fullName,
+          phone: resolvedWorkerPhone || currentUser.phone,
+          pin: currentUser.pin || null,
+          role: currentUser.role,
+          is_active: currentUser.isActive
+        });
+
+        if (empInsertError) {
+          console.error('[GYPSUM PRO] Supabase employee ensure insert failed:', {
+            code: empInsertError.code,
+            message: empInsertError.message,
+            details: empInsertError.details,
+            hint: empInsertError.hint,
+            workerId: currentUser.id,
+            phone: resolvedWorkerPhone
+          });
+          // If another tab just inserted this phone simultaneously (23505), re-fetch once
+          if (empInsertError.code === '23505' && resolvedWorkerPhone) {
+            const retryRes = await supabase
+              .from('app_employees')
+              .select('id, full_name, phone')
+              .eq('phone', resolvedWorkerPhone)
+              .maybeSingle();
+            if (retryRes.data) {
+              resolvedWorkerId = String(retryRes.data.id);
+              resolvedWorkerName = String(retryRes.data.full_name);
+            } else {
+              throw new Error(
+                `تعذر تسجيل بيانات الموظف قبل الحفظ: ${empInsertError.message || 'خطأ في الصلاحية أو الاتصال'}`
+              );
+            }
+          } else {
+            throw new Error(
+              `تعذر تسجيل بيانات الموظف قبل الحفظ: ${empInsertError.message || 'خطأ في الصلاحية أو الاتصال'}`
+            );
+          }
+        }
+      }
+    }
+
     const record: JobCalculationRecord = {
       id: `job-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       jobName: input.jobName.trim(),
-      workerId: currentUser.id,
-      workerName: currentUser.fullName,
-      workerPhone: currentUser.phone,
+      workerId: resolvedWorkerId,
+      workerName: resolvedWorkerName,
+      workerPhone: resolvedWorkerPhone || currentUser.phone,
       input,
       result,
       createdAt: now,
       updatedAt: now
     };
 
-    const nextJobs = [record, ...jobs];
-    setJobs(nextJobs);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_KEYS.JOBS, JSON.stringify(nextJobs));
-    }
-    broadcastLocalSync('jobs_updated', record);
-
     if (isSupabaseLive && supabase) {
-      // Ensure employee exists in app_employees first so foreign key never fails
-      const { error: empUpsertError } = await supabase.from('app_employees').upsert(
-        {
-          id: currentUser.id,
-          full_name: currentUser.fullName,
-          phone: currentUser.phone,
-          pin: currentUser.pin || null,
-          role: currentUser.role,
-          is_active: currentUser.isActive
-        },
-        { onConflict: 'id' }
-      );
-      if (empUpsertError) {
-        console.error('Supabase employee ensure error:', empUpsertError);
-      }
-
-      const { error } = await supabase.from('app_job_calculations').insert({
+      const payload = {
         id: record.id,
         job_name: record.jobName,
         worker_id: record.workerId,
@@ -560,16 +669,131 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         result_json: record.result,
         created_at: record.createdAt,
         updated_at: record.updatedAt
-      });
+      };
+
+      const { error } = await supabase.from('app_job_calculations').insert(payload);
 
       if (error) {
-        console.error('Supabase save job error:', error);
-        throw new Error('تعذر مزامنة الشغلانة مع السحابة الآن، ولكن تم حفظها محلياً.');
+        console.error('[GYPSUM PRO] Supabase save job failed:', {
+          code: error.code,
+          message: error.message,
+          details: error.details,
+          hint: error.hint,
+          payloadSummary: {
+            id: payload.id,
+            job_name: payload.job_name,
+            worker_id: payload.worker_id,
+            worker_phone: payload.worker_phone,
+            materialsCount: record.result?.materials?.length ?? 0
+          }
+        });
+        throw new Error(
+          `تعذر حفظ الشغلانة في قاعدة البيانات: ${error.message || 'يرجى التحقق من الاتصال بالإنترنت'}`
+        );
       }
       setLastSyncedAt(new Date().toISOString());
     }
 
+    // Update local state, localStorage, and cross-tab sync ONLY after cloud save succeeds (or when offline)
+    const nextJobs = [record, ...jobs.filter((j) => j.id !== record.id)];
+    setJobs(nextJobs);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEYS.JOBS, JSON.stringify(nextJobs));
+    }
+    broadcastLocalSync('jobs_updated', record);
+
     return record;
+  };
+
+  const updateJobCalculation = async (
+    jobId: string,
+    input: UnifiedCalculationInput,
+    result: UnifiedCalculationResult
+  ): Promise<JobCalculationRecord> => {
+    if (!currentUser) {
+      throw new Error('يجب تسجيل الدخول أولاً لتعديل الشغلانة');
+    }
+
+    const existing = jobs.find((j) => j.id === jobId);
+    if (existing && currentUser.role === 'worker' && existing.workerId !== currentUser.id) {
+      throw new Error('غير مصرح لك بتعديل شغلانة خاصة بموظف آخر');
+    }
+
+    const now = new Date().toISOString();
+    const cleanJobName = input.jobName.trim();
+
+    if (isSupabaseLive && supabase) {
+      const { data, error } = await supabase
+        .from('app_job_calculations')
+        .update({
+          job_name: cleanJobName,
+          input_json: input,
+          result_json: result,
+          updated_at: now
+        })
+        .eq('id', jobId)
+        .select('*')
+        .maybeSingle();
+
+      if (error) {
+        console.error('[GYPSUM PRO] Supabase update job failed:', {
+          code: error.code,
+          message: error.message,
+          details: error.details,
+          hint: error.hint,
+          jobId,
+          jobName: cleanJobName
+        });
+        throw new Error(
+          `تعذر تعديل الشغلانة في قاعدة البيانات: ${error.message || 'يرجى التحقق من الاتصال بالإنترنت'}`
+        );
+      }
+
+      setLastSyncedAt(now);
+
+      const updatedRecord: JobCalculationRecord = data
+        ? mapJobRow(data as Record<string, unknown>)
+        : {
+            id: jobId,
+            jobName: cleanJobName,
+            workerId: existing?.workerId || currentUser.id,
+            workerName: existing?.workerName || currentUser.fullName,
+            workerPhone: existing?.workerPhone || currentUser.phone,
+            input,
+            result,
+            createdAt: existing?.createdAt || now,
+            updatedAt: now
+          };
+
+      const nextJobs = jobs.some((j) => j.id === jobId)
+        ? jobs.map((j) => (j.id === jobId ? updatedRecord : j))
+        : [updatedRecord, ...jobs];
+      setJobs(nextJobs);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(STORAGE_KEYS.JOBS, JSON.stringify(nextJobs));
+      }
+      broadcastLocalSync('jobs_updated', updatedRecord);
+      return updatedRecord;
+    }
+
+    const updatedRecord: JobCalculationRecord = {
+      id: jobId,
+      jobName: cleanJobName,
+      workerId: existing?.workerId || currentUser.id,
+      workerName: existing?.workerName || currentUser.fullName,
+      workerPhone: existing?.workerPhone || currentUser.phone,
+      input,
+      result,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now
+    };
+    const nextJobs = jobs.map((j) => (j.id === jobId ? updatedRecord : j));
+    setJobs(nextJobs);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEYS.JOBS, JSON.stringify(nextJobs));
+    }
+    broadcastLocalSync('jobs_updated', updatedRecord);
+    return updatedRecord;
   };
 
   const deleteJobCalculation = async (jobId: string) => {
@@ -665,6 +889,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         logout,
         toggleEmployeeStatus,
         saveJobCalculation,
+        updateJobCalculation,
         deleteJobCalculation,
         refreshFromCloud,
         updateAssumptions,

@@ -22,18 +22,21 @@ import {
   Ban,
   RefreshCw,
   BellRing,
-  Calculator
+  Calculator,
+  FileSpreadsheet
 } from 'lucide-react';
 import { useAppStore } from '@/lib/store/appStore';
 import { formatEGP } from '@/lib/calculations/gypsumCalculator';
 import { COMPANY_INFO } from '@/lib/constants';
-import { AppRole, JobCalculationRecord, UnifiedCalculationInput } from '@/types';
+import { AppRole, JobCalculationRecord } from '@/types';
 
 interface JobsDirectoryViewProps {
   mode: 'my_jobs' | 'shared_hub';
   onGoToCalculator: () => void;
-  onOpenInCalculator?: (input: UnifiedCalculationInput) => void;
+  onOpenInCalculator?: (job: JobCalculationRecord) => void;
 }
+
+const cleanPhone = (raw: string) => raw.replace(/[\s\-+]/g, '').trim();
 
 export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
   mode,
@@ -117,10 +120,13 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
   // Strictly scoped list:
   // - shared_hub (admin/father): ALL jobs across all workers
   // - my_jobs: ONLY jobs created by currentUser
+  const myPhone = cleanPhone(currentUser.phone);
   const baseJobs =
     mode === 'shared_hub'
       ? jobs
-      : visibleJobs.filter((j) => j.workerId === currentUser.id);
+      : visibleJobs.filter(
+          (j) => j.workerId === currentUser.id || (myPhone && cleanPhone(j.workerPhone) === myPhone)
+        );
 
   const filteredJobs = baseJobs.filter((job) => {
     const q = searchQuery.trim().toLowerCase();
@@ -162,6 +168,77 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
 
   const handlePrintSingleJob = (job: JobCalculationRecord) => {
     setPrintingJob(job);
+  };
+
+  const handleExportAllExcel = () => {
+    if (!isExecutive) return;
+    const esc = (val: string | number) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const rows: (string | number)[][] = [
+      ['GYPSUM PRO - التقرير المجمع لجميع شغلانات الجبس بورد والإضاءة'],
+      ['تاريخ التصدير', new Date().toLocaleDateString('ar-EG')],
+      [],
+      [
+        '#',
+        'اسم الشغلانة',
+        'الموقع',
+        'الفني / الموظف',
+        'رقم التليفون',
+        'التاريخ',
+        'المسطح (م²)',
+        'بيت النور (م.ط)',
+        'ليد ماجنتيك (م.ط)',
+        'ليد بروفايل (م.ط)',
+        'تكلفة الخامات (ج.م)',
+        'تكلفة المصنعية (ج.م)',
+        'الإجمالي (ج.م)'
+      ]
+    ];
+
+    filteredJobs.forEach((j, idx) => {
+      rows.push([
+        idx + 1,
+        j.jobName,
+        j.input.location || '-',
+        j.workerName,
+        j.workerPhone,
+        new Date(j.createdAt).toLocaleDateString('ar-EG'),
+        j.result.flatNetAreaM2,
+        j.result.coveLengthM,
+        j.result.magneticLengthM,
+        j.result.ledProfileLengthM,
+        j.result.totalMaterialsCostEGP,
+        j.result.totalLaborCostEGP,
+        j.result.grandTotalCostEGP
+      ]);
+    });
+
+    rows.push([]);
+    rows.push([
+      '',
+      'الإجمالي المجمع',
+      '',
+      '',
+      '',
+      '',
+      Number(totalFlatM2.toFixed(2)),
+      Number(totalCoveM.toFixed(2)),
+      Number(totalMagneticM.toFixed(2)),
+      Number(totalLedProfileM.toFixed(2)),
+      filteredJobs.reduce((s, j) => s + (j.result.totalMaterialsCostEGP || 0), 0),
+      filteredJobs.reduce((s, j) => s + (j.result.totalLaborCostEGP || 0), 0),
+      totalGrandCostEGP
+    ]);
+
+    const csvContent = '\uFEFF' + rows.map((r) => r.map(esc).join(',')).join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `gypsum-pro-jobs-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -210,6 +287,14 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
                 <span>{isSyncing ? 'جاري التحديث...' : 'تحديث مباشر'}</span>
+              </button>
+
+              <button
+                onClick={handleExportAllExcel}
+                className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 border border-emerald-600"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>تصدير Excel</span>
               </button>
 
               <button
@@ -271,7 +356,11 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
       )}
 
       {/* Aggregated KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 no-print">
+      <div
+        className={`grid grid-cols-2 sm:grid-cols-3 ${
+          isExecutive ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
+        } gap-3 no-print`}
+      >
         <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm">
           <span className="text-[11px] font-bold text-slate-500 block">عدد الشغلانات</span>
           <span className="text-xl font-black font-mono text-slate-900 mt-1 block">
@@ -319,12 +408,14 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
           </span>
         </div>
 
-        <div className="bg-slate-900 text-white p-3.5 rounded-xl border border-slate-800 shadow-sm">
-          <span className="text-[11px] font-bold text-slate-300 block">إجمالي التكلفة</span>
-          <span className="text-lg font-black font-mono text-orange-400 mt-1 block">
-            {formatEGP(totalGrandCostEGP)}
-          </span>
-        </div>
+        {isExecutive && (
+          <div className="bg-gradient-to-br from-orange-700 via-orange-600 to-amber-500 text-white p-3.5 rounded-xl shadow-md">
+            <span className="text-[11px] font-bold text-orange-50 block">إجمالي التكلفة</span>
+            <span className="text-lg font-bold tabular-nums mt-1 block">
+              {formatEGP(totalGrandCostEGP)}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Filter & Search Bar */}
@@ -429,9 +520,11 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
                       </span>
                     </div>
 
-                    <div className="text-left font-mono font-black text-base text-slate-900">
-                      {formatEGP(job.result.grandTotalCostEGP)}
-                    </div>
+                    {isExecutive && (
+                      <div className="text-left tabular-nums font-mono font-black text-base text-slate-900">
+                        {formatEGP(job.result.grandTotalCostEGP)}
+                      </div>
+                    )}
 
                     <div className="flex items-center gap-1">
                       {onOpenInCalculator && (
@@ -439,9 +532,9 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onOpenInCalculator(job.input);
+                            onOpenInCalculator(job);
                           }}
-                          title="فتح في الآلة الحاسبة"
+                          title={isExecutive ? 'فتح وتعديل في الآلة الحاسبة' : 'فتح في الآلة الحاسبة'}
                           className="p-2 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-blue-50"
                         >
                           <Calculator className="w-4 h-4" />
@@ -483,37 +576,61 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
                 {/* Expanded Materials Detail */}
                 {isExpanded && (
                   <div className="border-t border-slate-200 p-4 sm:p-5 bg-slate-50/70 space-y-3">
-                    <div className="flex flex-wrap justify-between items-center text-xs text-slate-600">
-                      <span>
-                        تكلفة الخامات: <strong className="text-slate-900 font-mono">{formatEGP(job.result.totalMaterialsCostEGP)}</strong> |
-                        المصنعيات: <strong className="text-slate-900 font-mono mr-1">{formatEGP(job.result.totalLaborCostEGP)}</strong>
-                      </span>
-                      {job.input.notes && (
-                        <span className="italic text-slate-500">&ldquo;{job.input.notes}&rdquo;</span>
-                      )}
-                    </div>
+                    {(isExecutive || job.input.notes) && (
+                      <div className="flex flex-wrap justify-between items-center text-xs text-slate-600 gap-2">
+                        {isExecutive && (
+                          <span>
+                            تكلفة الخامات:{' '}
+                            <strong className="text-slate-900 tabular-nums font-mono">
+                              {formatEGP(job.result.totalMaterialsCostEGP)}
+                            </strong>{' '}
+                            | المصنعيات:{' '}
+                            <strong className="text-slate-900 tabular-nums font-mono mr-1">
+                              {formatEGP(job.result.totalLaborCostEGP)}
+                            </strong>
+                          </span>
+                        )}
+                        {job.input.notes && (
+                          <span className="italic text-slate-500">&ldquo;{job.input.notes}&rdquo;</span>
+                        )}
+                      </div>
+                    )}
 
                     <div className="overflow-x-auto bg-white rounded-xl border border-slate-200">
                       <table className="w-full text-right text-xs">
                         <thead>
                           <tr className="bg-slate-900 text-white font-bold">
                             <th className="p-2.5">#</th>
-                            <th className="p-2.5">الخامة والمواصفات</th>
+                            <th className="p-2.5">بيان الخامة</th>
+                            <th className="p-2.5">طريقة الحساب</th>
                             <th className="p-2.5 text-center">الوحدة</th>
                             <th className="p-2.5 text-center">الكمية المطلوبة</th>
-                            <th className="p-2.5 text-center">السعر</th>
-                            <th className="p-2.5 text-left font-mono">الإجمالي</th>
+                            {isExecutive && (
+                              <>
+                                <th className="p-2.5 text-center">السعر</th>
+                                <th className="p-2.5 text-left font-mono">الإجمالي</th>
+                              </>
+                            )}
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {job.result.materials.map((m, idx) => (
                             <tr key={m.itemCode + idx}>
-                              <td className="p-2.5 font-mono text-slate-400">{idx + 1}</td>
+                              <td className="p-2.5 tabular-nums font-mono text-slate-400">{idx + 1}</td>
                               <td className="p-2.5 font-semibold text-slate-800">{m.nameAr}</td>
-                              <td className="p-2.5 text-center text-slate-600">{m.unit}</td>
-                              <td className="p-2.5 text-center font-black font-mono text-orange-600">{m.roundedQuantity}</td>
-                              <td className="p-2.5 text-center font-mono">{m.unitPriceEGP}</td>
-                              <td className="p-2.5 text-left font-bold font-mono">{formatEGP(m.totalCostEGP)}</td>
+                              <td className="p-2.5 text-[11px] text-slate-500">{m.formulaExplanation}</td>
+                              <td className="p-2.5 text-center text-slate-600 whitespace-nowrap">{m.unit}</td>
+                              <td className="p-2.5 text-center font-black tabular-nums font-mono text-orange-600">
+                                {m.roundedQuantity}
+                              </td>
+                              {isExecutive && (
+                                <>
+                                  <td className="p-2.5 text-center tabular-nums font-mono">{m.unitPriceEGP}</td>
+                                  <td className="p-2.5 text-left font-bold tabular-nums font-mono">
+                                    {formatEGP(m.totalCostEGP)}
+                                  </td>
+                                </>
+                              )}
                             </tr>
                           ))}
                         </tbody>
@@ -659,9 +776,10 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
                 <tr className="bg-slate-900 text-white font-bold">
                   <th className="p-2 border">#</th>
                   <th className="p-2 border">الخامة</th>
+                  <th className="p-2 border">طريقة الحساب</th>
                   <th className="p-2 border text-center">الوحدة</th>
                   <th className="p-2 border text-center">الكمية</th>
-                  <th className="p-2 border text-left font-mono">الإجمالي</th>
+                  {isExecutive && <th className="p-2 border text-left font-mono">الإجمالي</th>}
                 </tr>
               </thead>
               <tbody>
@@ -669,18 +787,23 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
                   <tr key={m.itemCode + i}>
                     <td className="p-2 border font-mono">{i + 1}</td>
                     <td className="p-2 border font-bold">{m.nameAr}</td>
+                    <td className="p-2 border text-[11px] text-slate-600">{m.formulaExplanation}</td>
                     <td className="p-2 border text-center">{m.unit}</td>
                     <td className="p-2 border text-center font-mono font-bold">{m.roundedQuantity}</td>
-                    <td className="p-2 border text-left font-mono">{formatEGP(m.totalCostEGP)}</td>
+                    {isExecutive && (
+                      <td className="p-2 border text-left font-mono">{formatEGP(m.totalCostEGP)}</td>
+                    )}
                   </tr>
                 ))}
               </tbody>
-              <tfoot>
-                <tr className="bg-slate-100 font-black">
-                  <td colSpan={4} className="p-2 border">الإجمالي (شامل الخامات والمصنعية)</td>
-                  <td className="p-2 border text-left font-mono">{formatEGP(printingJob.result.grandTotalCostEGP)}</td>
-                </tr>
-              </tfoot>
+              {isExecutive && (
+                <tfoot>
+                  <tr className="bg-slate-100 font-black">
+                    <td colSpan={5} className="p-2 border">الإجمالي (شامل الخامات والمصنعية)</td>
+                    <td className="p-2 border text-left font-mono">{formatEGP(printingJob.result.grandTotalCostEGP)}</td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         ) : (
@@ -694,7 +817,7 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
                 <th className="p-2 border text-center">بيت نور م.ط</th>
                 <th className="p-2 border text-center">ماجنتيك م.ط</th>
                 <th className="p-2 border text-center">ليد بروفايل م.ط</th>
-                <th className="p-2 border text-left font-mono">الإجمالي</th>
+                {isExecutive && <th className="p-2 border text-left font-mono">الإجمالي</th>}
               </tr>
             </thead>
             <tbody>
@@ -707,7 +830,11 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
                   <td className="p-2 border text-center font-mono">{j.result.coveLengthM}</td>
                   <td className="p-2 border text-center font-mono">{j.result.magneticLengthM}</td>
                   <td className="p-2 border text-center font-mono">{j.result.ledProfileLengthM}</td>
-                  <td className="p-2 border text-left font-mono font-bold">{formatEGP(j.result.grandTotalCostEGP)}</td>
+                  {isExecutive && (
+                    <td className="p-2 border text-left font-mono font-bold">
+                      {formatEGP(j.result.grandTotalCostEGP)}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -718,7 +845,9 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
                 <td className="p-2 border text-center font-mono">{totalCoveM.toFixed(1)}</td>
                 <td className="p-2 border text-center font-mono">{totalMagneticM.toFixed(1)}</td>
                 <td className="p-2 border text-center font-mono">{totalLedProfileM.toFixed(1)}</td>
-                <td className="p-2 border text-left font-mono">{formatEGP(totalGrandCostEGP)}</td>
+                {isExecutive && (
+                  <td className="p-2 border text-left font-mono">{formatEGP(totalGrandCostEGP)}</td>
+                )}
               </tr>
             </tfoot>
           </table>
