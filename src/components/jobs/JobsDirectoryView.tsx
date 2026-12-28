@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   FolderKanban,
@@ -19,27 +19,37 @@ import {
   Zap,
   Sparkles,
   CheckCircle2,
-  Ban
+  Ban,
+  RefreshCw,
+  BellRing,
+  Calculator
 } from 'lucide-react';
 import { useAppStore } from '@/lib/store/appStore';
 import { formatEGP } from '@/lib/calculations/gypsumCalculator';
 import { COMPANY_INFO } from '@/lib/constants';
-import { AppRole, JobCalculationRecord } from '@/types';
+import { AppRole, JobCalculationRecord, UnifiedCalculationInput } from '@/types';
 
 interface JobsDirectoryViewProps {
   mode: 'my_jobs' | 'shared_hub';
   onGoToCalculator: () => void;
+  onOpenInCalculator?: (input: UnifiedCalculationInput) => void;
 }
 
 export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
   mode,
-  onGoToCalculator
+  onGoToCalculator,
+  onOpenInCalculator
 }) => {
   const {
     currentUser,
     jobs,
     visibleJobs,
     employees,
+    isSupabaseLive,
+    isSyncing,
+    latestIncomingJob,
+    clearLatestIncomingJob,
+    refreshFromCloud,
     registerEmployee,
     toggleEmployeeStatus,
     deleteJobCalculation
@@ -57,6 +67,27 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
   const [newEmpRole, setNewEmpRole] = useState<AppRole>('worker');
   const [newEmpPin, setNewEmpPin] = useState('');
   const [empError, setEmpError] = useState<string | null>(null);
+
+  // Sync latest jobs when Admin/Father opens shared_hub
+  useEffect(() => {
+    if (mode === 'shared_hub' && isSupabaseLive) {
+      refreshFromCloud();
+    }
+  }, [mode, isSupabaseLive, refreshFromCloud]);
+
+  // Clean print lifecycle for single-job PDF export
+  useEffect(() => {
+    if (!printingJob) return;
+    const raf = requestAnimationFrame(() => {
+      window.print();
+    });
+    const handleAfterPrint = () => setPrintingJob(null);
+    window.addEventListener('afterprint', handleAfterPrint);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('afterprint', handleAfterPrint);
+    };
+  }, [printingJob]);
 
   if (!currentUser) return null;
 
@@ -131,10 +162,6 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
 
   const handlePrintSingleJob = (job: JobCalculationRecord) => {
     setPrintingJob(job);
-    setTimeout(() => {
-      window.print();
-      setPrintingJob(null);
-    }, 150);
   };
 
   return (
@@ -175,13 +202,24 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           {mode === 'shared_hub' && (
-            <button
-              onClick={() => setShowAddEmployeeModal(true)}
-              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm"
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>إضافة موظف / صنايعي</span>
-            </button>
+            <>
+              <button
+                onClick={() => refreshFromCloud()}
+                disabled={isSyncing}
+                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-emerald-300 rounded-xl text-xs font-bold flex items-center gap-1.5 border border-emerald-700/50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span>{isSyncing ? 'جاري التحديث...' : 'تحديث مباشر'}</span>
+              </button>
+
+              <button
+                onClick={() => setShowAddEmployeeModal(true)}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>إضافة موظف / صنايعي</span>
+              </button>
+            </>
           )}
 
           <button
@@ -204,6 +242,33 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Live Incoming Job Notification Banner (Admin & Father) */}
+      {mode === 'shared_hub' && latestIncomingJob && (
+        <div className="bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm no-print">
+          <div className="flex items-center gap-3 text-xs text-emerald-950">
+            <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <BellRing className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="font-black text-sm">
+                وصلت شغلانة جديدة الآن: &quot;{latestIncomingJob.jobName}&quot;
+              </div>
+              <div className="text-emerald-800 mt-0.5">
+                من الصنايعي: <strong>{latestIncomingJob.workerName}</strong> ({latestIncomingJob.workerPhone}) • التكلفة التقديرية:{' '}
+                <strong className="font-mono">{formatEGP(latestIncomingJob.result.grandTotalCostEGP)}</strong>
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={clearLatestIncomingJob}
+            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold shrink-0"
+          >
+            تم الاطلاع
+          </button>
+        </div>
+      )}
 
       {/* Aggregated KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 no-print">
@@ -369,6 +434,19 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1">
+                      {onOpenInCalculator && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenInCalculator(job.input);
+                          }}
+                          title="فتح في الآلة الحاسبة"
+                          className="p-2 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-blue-50"
+                        >
+                          <Calculator className="w-4 h-4" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -468,12 +546,19 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             {employees.map((emp) => {
-              const empJobsCount = jobs.filter((j) => j.workerId === emp.id).length;
+              const empJobs = jobs.filter((j) => j.workerId === emp.id);
+              const empTotalCost = empJobs.reduce((s, j) => s + j.result.grandTotalCostEGP, 0);
+              const empFlatM2 = empJobs.reduce((s, j) => s + j.result.flatNetAreaM2, 0);
               return (
                 <div
                   key={emp.id}
-                  className={`p-3.5 rounded-xl border space-y-2 ${
-                    emp.isActive ? 'bg-slate-50 border-slate-200' : 'bg-red-50/50 border-red-200 opacity-75'
+                  onClick={() => setSelectedWorkerFilter(selectedWorkerFilter === emp.id ? 'all' : emp.id)}
+                  className={`p-3.5 rounded-xl border space-y-2 cursor-pointer transition-all ${
+                    selectedWorkerFilter === emp.id
+                      ? 'bg-orange-50 border-orange-400 ring-2 ring-orange-200'
+                      : emp.isActive
+                      ? 'bg-slate-50 border-slate-200 hover:border-slate-300'
+                      : 'bg-red-50/50 border-red-200 opacity-75'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -494,14 +579,22 @@ export const JobsDirectoryView: React.FC<JobsDirectoryViewProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-200/70">
+                  <div className="text-[11px] text-slate-600 flex justify-between font-mono bg-white p-2 rounded-lg border border-slate-200/60">
+                    <span>مسطح: {empFlatM2.toFixed(1)} م²</span>
+                    <span className="font-bold text-slate-900">{formatEGP(empTotalCost)}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1">
                     <span className="text-[11px] text-slate-600">
-                      الشغلانات: <strong className="font-mono">{empJobsCount}</strong>
+                      الشغلانات: <strong className="font-mono">{empJobs.length}</strong>
                     </span>
                     {emp.role === 'worker' && (
                       <button
                         type="button"
-                        onClick={() => toggleEmployeeStatus(emp.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleEmployeeStatus(emp.id);
+                        }}
                         className={`text-[11px] font-bold flex items-center gap-1 ${
                           emp.isActive ? 'text-red-600 hover:text-red-700' : 'text-emerald-600 hover:text-emerald-700'
                         }`}

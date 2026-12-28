@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Calculator,
   Save,
@@ -13,7 +13,8 @@ import {
   Layers,
   Lightbulb,
   AlertCircle,
-  Briefcase
+  Briefcase,
+  RotateCcw
 } from 'lucide-react';
 import {
   calculateUnifiedJob,
@@ -27,7 +28,19 @@ import {
 import { useAppStore } from '@/lib/store/appStore';
 import { COMPANY_INFO } from '@/lib/constants';
 
-export const UnifiedCalculatorView: React.FC<{ onJobSaved?: () => void }> = ({ onJobSaved }) => {
+interface UnifiedCalculatorViewProps {
+  initialDraft?: UnifiedCalculationInput | null;
+  onClearDraft?: () => void;
+  onGoToMyJobs?: () => void;
+  onGoToSharedHub?: () => void;
+}
+
+export const UnifiedCalculatorView: React.FC<UnifiedCalculatorViewProps> = ({
+  initialDraft,
+  onClearDraft,
+  onGoToMyJobs,
+  onGoToSharedHub
+}) => {
   const {
     currentUser,
     assumptions,
@@ -81,6 +94,49 @@ export const UnifiedCalculatorView: React.FC<{ onJobSaved?: () => void }> = ({ o
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
 
+  // Load saved job draft into calculator when requested from Jobs Directory
+  useEffect(() => {
+    if (!initialDraft) return;
+    setJobName(initialDraft.jobName || '');
+    setLocation(initialDraft.location || '');
+    setNotes(initialDraft.notes || '');
+    setFlatEnabled(initialDraft.flatEnabled);
+    setAreaInputMode(initialDraft.areaInputMode);
+    setLength(initialDraft.length);
+    setWidth(initialDraft.width);
+    setDirectAreaM2(initialDraft.directAreaM2);
+    setDeductionsAreaM2(initialDraft.deductionsAreaM2);
+    setLayersCount(initialDraft.layersCount);
+    setBoardType(initialDraft.boardType);
+    setCoveEnabled(initialDraft.coveEnabled);
+    setCoveLengthM(initialDraft.coveLengthM);
+    setCoveDropCm(initialDraft.coveDropCm);
+    setCoveFasciaCm(initialDraft.coveFasciaCm);
+    setMagneticEnabled(initialDraft.magneticEnabled);
+    setMagneticLengthM(initialDraft.magneticLengthM);
+    setMagneticMountType(initialDraft.magneticMountType);
+    setMagneticCornersCount(initialDraft.magneticCornersCount);
+    setLedProfileEnabled(initialDraft.ledProfileEnabled);
+    setLedProfileLengthM(initialDraft.ledProfileLengthM);
+    setLedProfileType(initialDraft.ledProfileType);
+    onClearDraft?.();
+  }, [initialDraft, onClearDraft]);
+
+  const handleResetInputs = () => {
+    setJobName('');
+    setLocation('');
+    setNotes('');
+    setLength(6.0);
+    setWidth(4.5);
+    setDirectAreaM2(27);
+    setDeductionsAreaM2(0);
+    setCoveLengthM(21);
+    setMagneticLengthM(12);
+    setLedProfileLengthM(16);
+    setSaveError(null);
+    setSaveSuccess(null);
+  };
+
   const calculationInput: UnifiedCalculationInput = {
     jobName: jobName || 'شغلانة جديدة',
     location,
@@ -130,13 +186,11 @@ export const UnifiedCalculatorView: React.FC<{ onJobSaved?: () => void }> = ({ o
         { ...calculationInput, jobName: jobName.trim() },
         result
       );
-      setSaveSuccess(`تم حفظ الشغلانة "${saved.jobName}" بنجاح في حسابك (${currentUser?.fullName})`);
+      setSaveSuccess(`تم حفظ الشغلانة "${saved.jobName}" وإرسالها لصفحة الإدارة بنجاح`);
       setJobName('');
       setLocation('');
       setNotes('');
-      if (onJobSaved) {
-        setTimeout(() => setSaveSuccess(null), 5000);
-      }
+      setTimeout(() => setSaveSuccess(null), 8000);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'حدث خطأ أثناء الحفظ');
     } finally {
@@ -206,10 +260,20 @@ export const UnifiedCalculatorView: React.FC<{ onJobSaved?: () => void }> = ({ o
         <div className="lg:col-span-5 space-y-4 no-print">
           {/* Step 1: Job Name (اسم الشغلانة) */}
           <div className="bg-white rounded-2xl p-5 border-2 border-orange-200 shadow-sm space-y-3">
-            <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
-              <Briefcase className="w-4 h-4 text-orange-600" />
-              1. بيانات الشغلانة
-            </h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                <Briefcase className="w-4 h-4 text-orange-600" />
+                1. بيانات الشغلانة
+              </h2>
+              <button
+                type="button"
+                onClick={handleResetInputs}
+                className="text-[11px] font-bold text-slate-500 hover:text-orange-600 flex items-center gap-1"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>تصفير الحقول</span>
+              </button>
+            </div>
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -385,16 +449,28 @@ export const UnifiedCalculatorView: React.FC<{ onJobSaved?: () => void }> = ({ o
 
           {/* Step 3: Cove Light (بيت النور) */}
           <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
-            <label className="flex items-center gap-2 cursor-pointer font-black text-sm text-slate-900">
-              <input
-                type="checkbox"
-                checked={coveEnabled}
-                onChange={(e) => setCoveEnabled(e.target.checked)}
-                className="w-4 h-4 accent-orange-600 rounded"
-              />
-              <Lightbulb className="w-4 h-4 text-orange-600" />
-              <span>3. بيت النور (Cove Light)</span>
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-2 cursor-pointer font-black text-sm text-slate-900">
+                <input
+                  type="checkbox"
+                  checked={coveEnabled}
+                  onChange={(e) => setCoveEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-orange-600 rounded"
+                />
+                <Lightbulb className="w-4 h-4 text-orange-600" />
+                <span>3. بيت النور (Cove Light)</span>
+              </label>
+
+              {coveEnabled && flatEnabled && result.flatPerimeterM > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCoveLengthM(result.flatPerimeterM)}
+                  className="text-[10px] font-bold px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 transition-colors"
+                >
+                  استخدم محيط المسطح ({result.flatPerimeterM}م)
+                </button>
+              )}
+            </div>
 
             {coveEnabled && (
               <div className="grid grid-cols-3 gap-2 text-xs pt-1">
@@ -550,9 +626,31 @@ export const UnifiedCalculatorView: React.FC<{ onJobSaved?: () => void }> = ({ o
             )}
 
             {saveSuccess && (
-              <div className="p-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{saveSuccess}</span>
+              <div className="p-3 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs space-y-2">
+                <div className="flex items-center gap-2 font-bold">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                  <span>{saveSuccess}</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {onGoToMyJobs && (
+                    <button
+                      type="button"
+                      onClick={onGoToMyJobs}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px]"
+                    >
+                      عرض في شغلاناتي
+                    </button>
+                  )}
+                  {isExecutive && onGoToSharedHub && (
+                    <button
+                      type="button"
+                      onClick={onGoToSharedHub}
+                      className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white font-bold text-[11px]"
+                    >
+                      عرض في صفحة الإدارة والوالد
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -754,6 +852,42 @@ export const UnifiedCalculatorView: React.FC<{ onJobSaved?: () => void }> = ({ o
                   />
                 </div>
                 <div>
+                  <label className="block font-semibold mb-1">لوح أحمر حريق</label>
+                  <input
+                    type="number"
+                    value={draftPricing.boardPriceRed}
+                    onChange={(e) => setDraftPricing({ ...draftPricing, boardPriceRed: Number(e.target.value) || 0 })}
+                    className="w-full p-2 border rounded-lg bg-slate-50 font-mono font-bold text-center"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">عود سي C-Channel 3م</label>
+                  <input
+                    type="number"
+                    value={draftPricing.mainChannelPrice}
+                    onChange={(e) => setDraftPricing({ ...draftPricing, mainChannelPrice: Number(e.target.value) || 0 })}
+                    className="w-full p-2 border rounded-lg bg-slate-50 font-mono font-bold text-center"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">عود أوميجا 3م</label>
+                  <input
+                    type="number"
+                    value={draftPricing.furringPrice}
+                    onChange={(e) => setDraftPricing({ ...draftPricing, furringPrice: Number(e.target.value) || 0 })}
+                    className="w-full p-2 border rounded-lg bg-slate-50 font-mono font-bold text-center"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">عود زاوية L 3م</label>
+                  <input
+                    type="number"
+                    value={draftPricing.perimeterAnglePrice}
+                    onChange={(e) => setDraftPricing({ ...draftPricing, perimeterAnglePrice: Number(e.target.value) || 0 })}
+                    className="w-full p-2 border rounded-lg bg-slate-50 font-mono font-bold text-center"
+                  />
+                </div>
+                <div>
                   <label className="block font-semibold mb-1">مصنعية المسطح / م²</label>
                   <input
                     type="number"
@@ -809,6 +943,17 @@ export const UnifiedCalculatorView: React.FC<{ onJobSaved?: () => void }> = ({ o
                   />
                 </div>
                 <div>
+                  <label className="block font-semibold mb-1">سعر الزاوية / الكونكتور</label>
+                  <input
+                    type="number"
+                    value={draftPricing.magneticConnectorPrice}
+                    onChange={(e) =>
+                      setDraftPricing({ ...draftPricing, magneticConnectorPrice: Number(e.target.value) || 0 })
+                    }
+                    className="w-full p-2 border rounded-lg bg-slate-50 font-mono font-bold text-center"
+                  />
+                </div>
+                <div>
                   <label className="block font-semibold mb-1">مصنعية الماجنتيك / م.ط</label>
                   <input
                     type="number"
@@ -841,6 +986,17 @@ export const UnifiedCalculatorView: React.FC<{ onJobSaved?: () => void }> = ({ o
                     value={draftPricing.ledStripRollPrice}
                     onChange={(e) =>
                       setDraftPricing({ ...draftPricing, ledStripRollPrice: Number(e.target.value) || 0 })
+                    }
+                    className="w-full p-2 border rounded-lg bg-slate-50 font-mono font-bold text-center"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">سعر ترانس الليد</label>
+                  <input
+                    type="number"
+                    value={draftPricing.ledDriverPrice}
+                    onChange={(e) =>
+                      setDraftPricing({ ...draftPricing, ledDriverPrice: Number(e.target.value) || 0 })
                     }
                     className="w-full p-2 border rounded-lg bg-slate-50 font-mono font-bold text-center"
                   />

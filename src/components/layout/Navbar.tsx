@@ -21,7 +21,7 @@ interface NavbarProps {
 }
 
 export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab }) => {
-  const { currentUser, logout, visibleJobs, jobs, isSupabaseLive } = useAppStore();
+  const { currentUser, logout, visibleJobs, jobs, isSupabaseLive, latestIncomingJob } = useAppStore();
 
   if (!currentUser) return null;
 
@@ -84,7 +84,7 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab }) => {
             {isExecutive && (
               <button
                 onClick={() => setActiveTab('shared_hub')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+                className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
                   activeTab === 'shared_hub'
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'text-emerald-300 hover:text-white hover:bg-slate-700'
@@ -92,6 +92,9 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab }) => {
               >
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                 <span>الصفحة المشتركة للوالد ({jobs.length})</span>
+                {latestIncomingJob && activeTab !== 'shared_hub' && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                )}
               </button>
             )}
           </nav>

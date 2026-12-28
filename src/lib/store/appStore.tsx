@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   AppRole,
   CalculationAssumptions,
@@ -24,6 +24,10 @@ interface AppContextType {
   currentUser: EmployeeAccount | null;
   isLoadingSession: boolean;
   isSupabaseLive: boolean;
+  isSyncing: boolean;
+  lastSyncedAt: string | null;
+  latestIncomingJob: JobCalculationRecord | null;
+  clearLatestIncomingJob: () => void;
 
   employees: EmployeeAccount[];
   jobs: JobCalculationRecord[];
@@ -40,6 +44,7 @@ interface AppContextType {
 
   saveJobCalculation: (input: UnifiedCalculationInput, result: UnifiedCalculationResult) => Promise<JobCalculationRecord>;
   deleteJobCalculation: (jobId: string) => Promise<void>;
+  refreshFromCloud: () => Promise<void>;
 
   updateAssumptions: (next: CalculationAssumptions) => void;
   updatePricingConfig: (next: CalculatorPricingConfig) => void;
@@ -57,8 +62,36 @@ const STORAGE_KEYS = {
   PRICING: 'gypsum_pro_pricing_v2'
 };
 
+const BROADCAST_CHANNEL_NAME = 'gypsum_pro_sync_v2';
+
 function normalizePhone(raw: string): string {
   return raw.replace(/[\s\-+]/g, '').trim();
+}
+
+function mapEmployeeRow(row: Record<string, unknown>): EmployeeAccount {
+  return {
+    id: String(row.id),
+    fullName: String(row.full_name),
+    phone: String(row.phone),
+    pin: row.pin ? String(row.pin) : undefined,
+    role: (row.role as AppRole) || 'worker',
+    isActive: Boolean(row.is_active ?? true),
+    createdAt: String(row.created_at || new Date().toISOString())
+  };
+}
+
+function mapJobRow(row: Record<string, unknown>): JobCalculationRecord {
+  return {
+    id: String(row.id),
+    jobName: String(row.job_name),
+    workerId: String(row.worker_id),
+    workerName: String(row.worker_name),
+    workerPhone: String(row.worker_phone),
+    input: row.input_json as UnifiedCalculationInput,
+    result: row.result_json as UnifiedCalculationResult,
+    createdAt: String(row.created_at || new Date().toISOString()),
+    updatedAt: String(row.updated_at || new Date().toISOString())
+  };
 }
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -69,10 +102,79 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [pricingConfig, setPricingConfig] = useState<CalculatorPricingConfig>(DEFAULT_PRICING_CONFIG);
   const [isLoadingSession, setIsLoadingSession] = useState<boolean>(true);
   const [isInitialized, setIsInitialized] = useState<boolean>(false);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [latestIncomingJob, setLatestIncomingJob] = useState<JobCalculationRecord | null>(null);
 
+  const channelRef = useRef<BroadcastChannel | null>(null);
   const isSupabaseLive = isSupabaseConfigured();
 
-  // Initial load from localStorage + optional Supabase sync
+  const clearLatestIncomingJob = useCallback(() => {
+    setLatestIncomingJob(null);
+  }, []);
+
+  const broadcastLocalSync = useCallback((type: 'jobs_updated' | 'employees_updated' | 'settings_updated', payload?: unknown) => {
+    try {
+      channelRef.current?.postMessage({ type, payload, timestamp: Date.now() });
+    } catch {
+      // BroadcastChannel may be unavailable in restricted browsers
+    }
+  }, []);
+
+  // Fetch latest employees, jobs, and settings from Supabase
+  const refreshFromCloud = useCallback(async () => {
+    if (!isSupabaseLive || !supabase) return;
+    setIsSyncing(true);
+    try {
+      const [empRes, jobsRes, settingsRes] = await Promise.all([
+        supabase.from('app_employees').select('*').order('created_at', { ascending: true }),
+        supabase.from('job_calculations').select('*').order('created_at', { ascending: false }),
+        supabase.from('calculator_settings').select('*').eq('id', 'default').maybeSingle()
+      ]);
+
+      if (empRes.data) {
+        if (empRes.data.length === 0) {
+          // Auto-seed default accounts if DB is brand new
+          await supabase.from('app_employees').upsert(
+            INITIAL_EMPLOYEES.map((e) => ({
+              id: e.id,
+              full_name: e.fullName,
+              phone: e.phone,
+              pin: e.pin || null,
+              role: e.role,
+              is_active: e.isActive,
+              created_at: e.createdAt
+            })),
+            { onConflict: 'id' }
+          );
+          setEmployees(INITIAL_EMPLOYEES);
+        } else {
+          setEmployees(empRes.data.map((r) => mapEmployeeRow(r as Record<string, unknown>)));
+        }
+      }
+
+      if (jobsRes.data) {
+        setJobs(jobsRes.data.map((r) => mapJobRow(r as Record<string, unknown>)));
+      }
+
+      if (settingsRes.data) {
+        if (settingsRes.data.assumptions_json) {
+          setAssumptions(settingsRes.data.assumptions_json as CalculationAssumptions);
+        }
+        if (settingsRes.data.pricing_json) {
+          setPricingConfig(settingsRes.data.pricing_json as CalculatorPricingConfig);
+        }
+      }
+
+      setLastSyncedAt(new Date().toISOString());
+    } catch (err) {
+      console.error('Cloud refresh error:', err);
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [isSupabaseLive]);
+
+  // Initial bootstrap from localStorage + Supabase
   useEffect(() => {
     let mounted = true;
 
@@ -80,7 +182,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (typeof window === 'undefined') return;
 
       let loadedEmployees = INITIAL_EMPLOYEES;
-      let loadedJobs = INITIAL_JOB_CALCULATIONS;
 
       try {
         const savedEmps = localStorage.getItem(STORAGE_KEYS.EMPLOYEES);
@@ -91,8 +192,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const savedJobs = localStorage.getItem(STORAGE_KEYS.JOBS);
         if (savedJobs) {
-          loadedJobs = JSON.parse(savedJobs);
-          setJobs(loadedJobs);
+          setJobs(JSON.parse(savedJobs));
         }
 
         const savedAssumptions = localStorage.getItem(STORAGE_KEYS.ASSUMPTIONS);
@@ -105,55 +205,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setPricingConfig(JSON.parse(savedPricing));
         }
 
-        // If Supabase is configured, fetch live shared employees, jobs, and settings
         if (isSupabaseLive && supabase) {
-          const [empRes, jobsRes, settingsRes] = await Promise.all([
-            supabase.from('app_employees').select('*').order('created_at', { ascending: true }),
-            supabase.from('job_calculations').select('*').order('created_at', { ascending: false }),
-            supabase.from('calculator_settings').select('*').eq('id', 'default').maybeSingle()
-          ]);
-
-          if (mounted && empRes.data && empRes.data.length > 0) {
-            loadedEmployees = empRes.data.map((row: Record<string, unknown>) => ({
-              id: String(row.id),
-              fullName: String(row.full_name),
-              phone: String(row.phone),
-              pin: row.pin ? String(row.pin) : undefined,
-              role: (row.role as AppRole) || 'worker',
-              isActive: Boolean(row.is_active ?? true),
-              createdAt: String(row.created_at || new Date().toISOString())
-            }));
-            setEmployees(loadedEmployees);
-          }
-
-          if (mounted && jobsRes.data && jobsRes.data.length > 0) {
-            loadedJobs = jobsRes.data.map((row: Record<string, unknown>) => ({
-              id: String(row.id),
-              jobName: String(row.job_name),
-              workerId: String(row.worker_id),
-              workerName: String(row.worker_name),
-              workerPhone: String(row.worker_phone),
-              input: row.input_json as UnifiedCalculationInput,
-              result: row.result_json as UnifiedCalculationResult,
-              createdAt: String(row.created_at || new Date().toISOString()),
-              updatedAt: String(row.updated_at || new Date().toISOString())
-            }));
-            setJobs(loadedJobs);
-          }
-
-          if (mounted && settingsRes.data) {
-            if (settingsRes.data.assumptions_json) {
-              setAssumptions(settingsRes.data.assumptions_json as CalculationAssumptions);
-            }
-            if (settingsRes.data.pricing_json) {
-              setPricingConfig(settingsRes.data.pricing_json as CalculatorPricingConfig);
-            }
-          }
+          await refreshFromCloud();
         }
 
         const activeUserId = localStorage.getItem(STORAGE_KEYS.CURRENT_USER_ID);
         if (mounted && activeUserId) {
-          const found = loadedEmployees.find((e) => e.id === activeUserId && e.isActive);
+          const currentEmps = (() => {
+            try {
+              const s = localStorage.getItem(STORAGE_KEYS.EMPLOYEES);
+              return s ? (JSON.parse(s) as EmployeeAccount[]) : loadedEmployees;
+            } catch {
+              return loadedEmployees;
+            }
+          })();
+          const found = currentEmps.find((e) => e.id === activeUserId && e.isActive);
           if (found) setCurrentUser(found);
         }
       } catch (err) {
@@ -170,7 +236,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       mounted = false;
     };
-  }, [isSupabaseLive]);
+  }, [isSupabaseLive, refreshFromCloud]);
 
   // Persist to localStorage
   useEffect(() => {
@@ -189,6 +255,127 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error('Storage sync error:', err);
     }
   }, [currentUser, employees, jobs, assumptions, pricingConfig, isInitialized]);
+
+  // Cross-tab sync (BroadcastChannel + storage event) so Worker Tab -> Admin/Father Tab updates instantly
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    if ('BroadcastChannel' in window) {
+      const bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+      channelRef.current = bc;
+      bc.onmessage = (event) => {
+        const msg = event.data as { type?: string; payload?: JobCalculationRecord };
+        if (msg?.type === 'jobs_updated') {
+          const savedJobs = localStorage.getItem(STORAGE_KEYS.JOBS);
+          if (savedJobs) {
+            setJobs(JSON.parse(savedJobs));
+          }
+          if (msg.payload) {
+            setLatestIncomingJob(msg.payload);
+          }
+        } else if (msg?.type === 'employees_updated') {
+          const savedEmps = localStorage.getItem(STORAGE_KEYS.EMPLOYEES);
+          if (savedEmps) setEmployees(JSON.parse(savedEmps));
+        } else if (msg?.type === 'settings_updated') {
+          const savedAssumptions = localStorage.getItem(STORAGE_KEYS.ASSUMPTIONS);
+          const savedPricing = localStorage.getItem(STORAGE_KEYS.PRICING);
+          if (savedAssumptions) setAssumptions(JSON.parse(savedAssumptions));
+          if (savedPricing) setPricingConfig(JSON.parse(savedPricing));
+        }
+      };
+    }
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEYS.JOBS && e.newValue) {
+        const parsed = JSON.parse(e.newValue) as JobCalculationRecord[];
+        setJobs(parsed);
+        if (parsed[0]) setLatestIncomingJob(parsed[0]);
+      } else if (e.key === STORAGE_KEYS.EMPLOYEES && e.newValue) {
+        setEmployees(JSON.parse(e.newValue));
+      } else if (e.key === STORAGE_KEYS.ASSUMPTIONS && e.newValue) {
+        setAssumptions(JSON.parse(e.newValue));
+      } else if (e.key === STORAGE_KEYS.PRICING && e.newValue) {
+        setPricingConfig(JSON.parse(e.newValue));
+      }
+    };
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible' && isSupabaseLive) {
+        refreshFromCloud();
+      }
+    };
+
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      channelRef.current?.close();
+      channelRef.current = null;
+    };
+  }, [isSupabaseLive, refreshFromCloud]);
+
+  // Supabase Realtime subscription across devices (Worker Phone -> Admin / Father Screen)
+  useEffect(() => {
+    if (!isSupabaseLive || !supabase) return;
+
+    const client = supabase;
+    const channel = client
+      .channel('gypsum_pro_realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'job_calculations' },
+        (payload) => {
+          if (payload.eventType === 'INSERT' && payload.new) {
+            const newJob = mapJobRow(payload.new as Record<string, unknown>);
+            setJobs((prev) => {
+              if (prev.some((j) => j.id === newJob.id)) return prev;
+              return [newJob, ...prev];
+            });
+            setLatestIncomingJob(newJob);
+            setLastSyncedAt(new Date().toISOString());
+          } else if (payload.eventType === 'DELETE' && payload.old) {
+            const oldId = String((payload.old as Record<string, unknown>).id);
+            setJobs((prev) => prev.filter((j) => j.id !== oldId));
+          } else if (payload.eventType === 'UPDATE' && payload.new) {
+            const updated = mapJobRow(payload.new as Record<string, unknown>);
+            setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'app_employees' },
+        (payload) => {
+          if (payload.eventType === 'INSERT' && payload.new) {
+            const newEmp = mapEmployeeRow(payload.new as Record<string, unknown>);
+            setEmployees((prev) => (prev.some((e) => e.id === newEmp.id) ? prev : [...prev, newEmp]));
+          } else if (payload.eventType === 'UPDATE' && payload.new) {
+            const updEmp = mapEmployeeRow(payload.new as Record<string, unknown>);
+            setEmployees((prev) => prev.map((e) => (e.id === updEmp.id ? updEmp : e)));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'calculator_settings' },
+        (payload) => {
+          if (payload.new) {
+            const row = payload.new as Record<string, unknown>;
+            if (row.assumptions_json) setAssumptions(row.assumptions_json as CalculationAssumptions);
+            if (row.pricing_json) setPricingConfig(row.pricing_json as CalculatorPricingConfig);
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      client.removeChannel(channel);
+    };
+  }, [isSupabaseLive]);
 
   // Strict privacy filter:
   // Admin & Father see ALL jobs across all employees.
@@ -246,22 +433,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: new Date().toISOString()
     };
 
-    setEmployees((prev) => [...prev, newEmployee]);
+    const nextEmployees = [...employees, newEmployee];
+    setEmployees(nextEmployees);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEYS.EMPLOYEES, JSON.stringify(nextEmployees));
+    }
+    broadcastLocalSync('employees_updated');
+
     if (role === 'worker') {
       setCurrentUser(newEmployee);
     }
 
     if (isSupabaseLive && supabase) {
-      supabase.from('app_employees').insert({
-        id: newEmployee.id,
-        full_name: newEmployee.fullName,
-        phone: newEmployee.phone,
-        pin: newEmployee.pin || null,
-        role: newEmployee.role,
-        is_active: true
-      }).then(({ error }) => {
-        if (error) console.error('Supabase employee insert error:', error);
-      });
+      supabase
+        .from('app_employees')
+        .upsert(
+          {
+            id: newEmployee.id,
+            full_name: newEmployee.fullName,
+            phone: newEmployee.phone,
+            pin: newEmployee.pin || null,
+            role: newEmployee.role,
+            is_active: true
+          },
+          { onConflict: 'id' }
+        )
+        .then(({ error }) => {
+          if (error) console.error('Supabase employee upsert error:', error);
+        });
     }
 
     return { ok: true, user: newEmployee };
@@ -279,9 +478,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const toggleEmployeeStatus = (employeeId: string) => {
-    setEmployees((prev) =>
-      prev.map((e) => (e.id === employeeId ? { ...e, isActive: !e.isActive } : e))
-    );
+    let updatedStatus = true;
+    const nextEmployees = employees.map((e) => {
+      if (e.id === employeeId) {
+        updatedStatus = !e.isActive;
+        return { ...e, isActive: updatedStatus };
+      }
+      return e;
+    });
+    setEmployees(nextEmployees);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEYS.EMPLOYEES, JSON.stringify(nextEmployees));
+    }
+    broadcastLocalSync('employees_updated');
+
+    if (isSupabaseLive && supabase) {
+      supabase
+        .from('app_employees')
+        .update({ is_active: updatedStatus })
+        .eq('id', employeeId)
+        .then(({ error }) => {
+          if (error) console.error('Supabase toggle status error:', error);
+        });
+    }
   };
 
   const saveJobCalculation = async (
@@ -294,7 +513,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const now = new Date().toISOString();
     const record: JobCalculationRecord = {
-      id: `job-${Date.now()}`,
+      id: `job-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       jobName: input.jobName.trim(),
       workerId: currentUser.id,
       workerName: currentUser.fullName,
@@ -305,9 +524,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updatedAt: now
     };
 
-    setJobs((prev) => [record, ...prev]);
+    const nextJobs = [record, ...jobs];
+    setJobs(nextJobs);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEYS.JOBS, JSON.stringify(nextJobs));
+    }
+    broadcastLocalSync('jobs_updated', record);
 
     if (isSupabaseLive && supabase) {
+      // Ensure employee exists in app_employees first so foreign key never fails
+      const { error: empUpsertError } = await supabase.from('app_employees').upsert(
+        {
+          id: currentUser.id,
+          full_name: currentUser.fullName,
+          phone: currentUser.phone,
+          pin: currentUser.pin || null,
+          role: currentUser.role,
+          is_active: currentUser.isActive
+        },
+        { onConflict: 'id' }
+      );
+      if (empUpsertError) {
+        console.error('Supabase employee ensure error:', empUpsertError);
+      }
+
       const { error } = await supabase.from('job_calculations').insert({
         id: record.id,
         job_name: record.jobName,
@@ -319,7 +559,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         created_at: record.createdAt,
         updated_at: record.updatedAt
       });
-      if (error) console.error('Supabase save job error:', error);
+
+      if (error) {
+        console.error('Supabase save job error:', error);
+        throw new Error('تعذر مزامنة الشغلانة مع السحابة الآن، ولكن تم حفظها محلياً.');
+      }
+      setLastSyncedAt(new Date().toISOString());
     }
 
     return record;
@@ -330,12 +575,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const target = jobs.find((j) => j.id === jobId);
     if (!target) return;
 
-    // Enforce isolation: workers can only delete their own jobs
     if (currentUser.role === 'worker' && target.workerId !== currentUser.id) {
       return;
     }
 
-    setJobs((prev) => prev.filter((j) => j.id !== jobId));
+    const nextJobs = jobs.filter((j) => j.id !== jobId);
+    setJobs(nextJobs);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEYS.JOBS, JSON.stringify(nextJobs));
+    }
+    broadcastLocalSync('jobs_updated');
 
     if (isSupabaseLive && supabase) {
       const { error } = await supabase.from('job_calculations').delete().eq('id', jobId);
@@ -344,25 +593,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const syncSettingsToSupabase = (nextAssumptions: CalculationAssumptions, nextPricing: CalculatorPricingConfig) => {
+    broadcastLocalSync('settings_updated');
     if (isSupabaseLive && supabase) {
-      supabase.from('calculator_settings').upsert({
-        id: 'default',
-        assumptions_json: nextAssumptions,
-        pricing_json: nextPricing,
-        updated_at: new Date().toISOString()
-      }).then(({ error }) => {
-        if (error) console.error('Supabase settings upsert error:', error);
-      });
+      supabase
+        .from('calculator_settings')
+        .upsert({
+          id: 'default',
+          assumptions_json: nextAssumptions,
+          pricing_json: nextPricing,
+          updated_at: new Date().toISOString()
+        })
+        .then(({ error }) => {
+          if (error) console.error('Supabase settings upsert error:', error);
+        });
     }
   };
 
   const updateAssumptions = (next: CalculationAssumptions) => {
     setAssumptions(next);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEYS.ASSUMPTIONS, JSON.stringify(next));
+    }
     syncSettingsToSupabase(next, pricingConfig);
   };
 
   const updatePricingConfig = (next: CalculatorPricingConfig) => {
     setPricingConfig(next);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEYS.PRICING, JSON.stringify(next));
+    }
     syncSettingsToSupabase(assumptions, next);
   };
 
@@ -389,6 +648,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         currentUser,
         isLoadingSession,
         isSupabaseLive,
+        isSyncing,
+        lastSyncedAt,
+        latestIncomingJob,
+        clearLatestIncomingJob,
         employees,
         jobs,
         visibleJobs,
@@ -401,6 +664,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleEmployeeStatus,
         saveJobCalculation,
         deleteJobCalculation,
+        refreshFromCloud,
         updateAssumptions,
         updatePricingConfig,
         resetCalculatorDefaults,

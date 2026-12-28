@@ -6,10 +6,12 @@ import { AuthScreen } from '@/components/auth/AuthScreen';
 import { ActiveViewTab, Navbar } from '@/components/layout/Navbar';
 import { UnifiedCalculatorView } from '@/components/calculator/UnifiedCalculatorView';
 import { JobsDirectoryView } from '@/components/jobs/JobsDirectoryView';
+import { UnifiedCalculationInput } from '@/types';
 
 export default function HomePage() {
   const { currentUser, isLoadingSession } = useAppStore();
   const [activeTab, setActiveTab] = useState<ActiveViewTab>('calculator');
+  const [draftInput, setDraftInput] = useState<UnifiedCalculationInput | null>(null);
 
   // Ensure workers can never remain on shared_hub if role changes
   useEffect(() => {
@@ -30,6 +32,11 @@ export default function HomePage() {
     return <AuthScreen />;
   }
 
+  const handleOpenInCalculator = (input: UnifiedCalculationInput) => {
+    setDraftInput(input);
+    setActiveTab('calculator');
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <Navbar activeTab={activeTab} setActiveTab={setActiveTab} />
@@ -37,13 +44,19 @@ export default function HomePage() {
       <main className="flex-1 p-4 sm:p-6 lg:p-8">
         <div className="max-w-7xl mx-auto">
           {activeTab === 'calculator' && (
-            <UnifiedCalculatorView onJobSaved={() => setActiveTab('my_jobs')} />
+            <UnifiedCalculatorView
+              initialDraft={draftInput}
+              onClearDraft={() => setDraftInput(null)}
+              onGoToMyJobs={() => setActiveTab('my_jobs')}
+              onGoToSharedHub={() => setActiveTab('shared_hub')}
+            />
           )}
 
           {activeTab === 'my_jobs' && (
             <JobsDirectoryView
               mode="my_jobs"
               onGoToCalculator={() => setActiveTab('calculator')}
+              onOpenInCalculator={handleOpenInCalculator}
             />
           )}
 
@@ -51,6 +64,7 @@ export default function HomePage() {
             <JobsDirectoryView
               mode="shared_hub"
               onGoToCalculator={() => setActiveTab('calculator')}
+              onOpenInCalculator={handleOpenInCalculator}
             />
           )}
         </div>

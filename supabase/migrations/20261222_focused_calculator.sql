@@ -55,3 +55,31 @@ CREATE POLICY "Allow shared read/write on job calculations" ON public.job_calcul
 
 CREATE POLICY "Allow shared read/write on calculator settings" ON public.calculator_settings
   FOR ALL USING (true) WITH CHECK (true);
+
+-- Enable Realtime updates so worker jobs appear immediately on Admin / Father screens
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.app_employees;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.job_calculations;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.calculator_settings;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+-- Pre-seed default Admin, Father, and initial Workers
+INSERT INTO public.app_employees (id, full_name, phone, pin, role, is_active) VALUES
+  ('emp-admin-01', 'م. أحمد عبد العظيم', '01001234567', '1111', 'admin', true),
+  ('emp-father-01', 'الحاج عبد العظيم (صفحة الوالد المشتركة)', '01007654321', '2222', 'father', true),
+  ('emp-worker-01', 'الأسطى إبراهيم حلمي', '01098761234', NULL, 'worker', true),
+  ('emp-worker-02', 'الصنايعي محمود ناصر', '01122334455', NULL, 'worker', true)
+ON CONFLICT (id) DO NOTHING;
+
