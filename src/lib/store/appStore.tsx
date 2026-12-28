@@ -97,7 +97,10 @@ function mapJobRow(row: Record<string, unknown>): JobCalculationRecord {
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<EmployeeAccount | null>(null);
   const [employees, setEmployees] = useState<EmployeeAccount[]>(INITIAL_EMPLOYEES);
-  const [jobs, setJobs] = useState<JobCalculationRecord[]>(INITIAL_JOB_CALCULATIONS);
+  const isSupabaseLive = isSupabaseConfigured();
+  const [jobs, setJobs] = useState<JobCalculationRecord[]>(
+    isSupabaseLive ? [] : INITIAL_JOB_CALCULATIONS
+  );
   const [assumptions, setAssumptions] = useState<CalculationAssumptions>(DEFAULT_ASSUMPTIONS);
   const [pricingConfig, setPricingConfig] = useState<CalculatorPricingConfig>(DEFAULT_PRICING_CONFIG);
   const [isLoadingSession, setIsLoadingSession] = useState<boolean>(true);
@@ -107,7 +110,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [latestIncomingJob, setLatestIncomingJob] = useState<JobCalculationRecord | null>(null);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
-  const isSupabaseLive = isSupabaseConfigured();
 
   const clearLatestIncomingJob = useCallback(() => {
     setLatestIncomingJob(null);
@@ -128,7 +130,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const [empRes, jobsRes, settingsRes] = await Promise.all([
         supabase.from('app_employees').select('*').order('created_at', { ascending: true }),
-        supabase.from('job_calculations').select('*').order('created_at', { ascending: false }),
+        supabase.from('app_job_calculations').select('*').order('created_at', { ascending: false }),
         supabase.from('calculator_settings').select('*').eq('id', 'default').maybeSingle()
       ]);
 
@@ -327,7 +329,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .channel('gypsum_pro_realtime')
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'job_calculations' },
+        { event: '*', schema: 'public', table: 'app_job_calculations' },
         (payload) => {
           if (payload.eventType === 'INSERT' && payload.new) {
             const newJob = mapJobRow(payload.new as Record<string, unknown>);
@@ -548,7 +550,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.error('Supabase employee ensure error:', empUpsertError);
       }
 
-      const { error } = await supabase.from('job_calculations').insert({
+      const { error } = await supabase.from('app_job_calculations').insert({
         id: record.id,
         job_name: record.jobName,
         worker_id: record.workerId,
@@ -587,7 +589,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     broadcastLocalSync('jobs_updated');
 
     if (isSupabaseLive && supabase) {
-      const { error } = await supabase.from('job_calculations').delete().eq('id', jobId);
+      const { error } = await supabase.from('app_job_calculations').delete().eq('id', jobId);
       if (error) console.error('Supabase delete job error:', error);
     }
   };

@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS public.app_employees (
 );
 
 -- 2. Saved Job Calculations (Flat + Cove + Magnetic Track + LED Profile)
-CREATE TABLE IF NOT EXISTS public.job_calculations (
+CREATE TABLE IF NOT EXISTS public.app_job_calculations (
   id TEXT PRIMARY KEY,
   job_name TEXT NOT NULL,
   worker_id TEXT NOT NULL REFERENCES public.app_employees(id) ON DELETE CASCADE,
@@ -38,23 +38,28 @@ CREATE TABLE IF NOT EXISTS public.calculator_settings (
 );
 
 -- Indexes for fast filtering by worker or phone
-CREATE INDEX IF NOT EXISTS idx_jobs_worker_id ON public.job_calculations(worker_id);
-CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON public.job_calculations(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_app_jobs_worker_id ON public.app_job_calculations(worker_id);
+CREATE INDEX IF NOT EXISTS idx_app_jobs_created_at ON public.app_job_calculations(created_at DESC);
 
--- Enable Row Level Security
+-- Enable Row Level Security & Data API access
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.app_employees TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.app_job_calculations TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.calculator_settings TO anon, authenticated;
+
 ALTER TABLE public.app_employees ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.job_calculations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.app_job_calculations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.calculator_settings ENABLE ROW LEVEL SECURITY;
 
--- Policies for multi-device shared sync (restrict or refine with auth.uid() if using Supabase Auth)
-CREATE POLICY "Allow shared read/write on employees" ON public.app_employees
-  FOR ALL USING (true) WITH CHECK (true);
+-- Policies for multi-device shared sync
+CREATE POLICY "Allow app_employees access" ON public.app_employees
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
-CREATE POLICY "Allow shared read/write on job calculations" ON public.job_calculations
-  FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow app_job_calculations access" ON public.app_job_calculations
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
-CREATE POLICY "Allow shared read/write on calculator settings" ON public.calculator_settings
-  FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow calculator_settings public access" ON public.calculator_settings
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
 -- Enable Realtime updates so worker jobs appear immediately on Admin / Father screens
 DO $$
@@ -65,7 +70,7 @@ END $$;
 
 DO $$
 BEGIN
-  ALTER PUBLICATION supabase_realtime ADD TABLE public.job_calculations;
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.app_job_calculations;
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 
@@ -75,11 +80,10 @@ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 
--- Pre-seed default Admin, Father, and initial Workers
+-- Pre-seed real team accounts
 INSERT INTO public.app_employees (id, full_name, phone, pin, role, is_active) VALUES
-  ('emp-admin-01', 'م. أحمد عبد العظيم', '01001234567', '1111', 'admin', true),
-  ('emp-father-01', 'الحاج عبد العظيم (صفحة الوالد المشتركة)', '01007654321', '2222', 'father', true),
-  ('emp-worker-01', 'الأسطى إبراهيم حلمي', '01098761234', NULL, 'worker', true),
-  ('emp-worker-02', 'الصنايعي محمود ناصر', '01122334455', NULL, 'worker', true)
-ON CONFLICT (id) DO NOTHING;
+  ('emp-admin-real', 'محمد أحمد (الإدارة)', '01150097388', '1111', 'admin', true),
+  ('emp-father-real', 'أحمد عبدالعظيم (صفحة الوالد المشتركة)', '01092388906', '2222', 'father', true),
+  ('emp-worker-real', 'محمد حامد (صنايعي)', '01558801639', NULL, 'worker', true)
+ON CONFLICT (phone) DO NOTHING;
 

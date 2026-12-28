@@ -212,40 +212,42 @@ export const AuthScreen: React.FC = () => {
             </button>
           </form>
 
-          {/* Quick Demo Accounts Switcher for Instant Testing */}
-          <div className="pt-4 border-t border-slate-100 space-y-2.5">
-            <span className="block text-[11px] font-bold text-slate-500">
-              دخول تجريبي سريع لاختبار الصلاحيات:
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              {employees.slice(0, 4).map((emp) => (
-                <button
-                  key={emp.id}
-                  type="button"
-                  onClick={() => quickLoginAs(emp.id)}
-                  className={`p-2.5 rounded-xl border text-right transition-all hover:shadow-sm ${
-                    emp.role === 'admin'
-                      ? 'bg-slate-900 text-white border-slate-800 hover:bg-slate-800'
-                      : emp.role === 'father'
-                      ? 'bg-orange-50 text-orange-950 border-orange-200 hover:bg-orange-100'
-                      : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  <div className="font-bold truncate">{emp.fullName}</div>
-                  <div className="flex items-center justify-between text-[10px] opacity-80 mt-0.5 font-mono">
-                    <span>{emp.phone}</span>
-                    <span>
-                      {emp.role === 'admin'
-                        ? 'إدارة (الكل)'
+          {/* Quick Demo Accounts Switcher only in local offline demo mode (hidden in live Supabase production) */}
+          {!isSupabaseLive && (
+            <div className="pt-4 border-t border-slate-100 space-y-2.5">
+              <span className="block text-[11px] font-bold text-slate-500">
+                دخول تجريبي سريع لاختبار الصلاحيات:
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                {employees.slice(0, 4).map((emp) => (
+                  <button
+                    key={emp.id}
+                    type="button"
+                    onClick={() => quickLoginAs(emp.id)}
+                    className={`p-2.5 rounded-xl border text-right transition-all hover:shadow-sm ${
+                      emp.role === 'admin'
+                        ? 'bg-slate-900 text-white border-slate-800 hover:bg-slate-800'
                         : emp.role === 'father'
-                        ? 'الوالد (مشترك)'
-                        : 'صنايعي (شغله فقط)'}
-                    </span>
-                  </div>
-                </button>
-              ))}
+                        ? 'bg-orange-50 text-orange-950 border-orange-200 hover:bg-orange-100'
+                        : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <div className="font-bold truncate">{emp.fullName}</div>
+                    <div className="flex items-center justify-between text-[10px] opacity-80 mt-0.5 font-mono">
+                      <span>{emp.phone}</span>
+                      <span>
+                        {emp.role === 'admin'
+                          ? 'إدارة (الكل)'
+                          : emp.role === 'father'
+                          ? 'الوالد (مشترك)'
+                          : 'صنايعي (شغله فقط)'}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>
